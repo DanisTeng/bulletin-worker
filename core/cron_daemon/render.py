@@ -191,16 +191,42 @@ DAEMON_DIR="$(dirname "$0")"
 echo "=== 清理 cron_daemon 残留 ==="
 
 # 1. 杀进程
-PIDS=$(pgrep -f "cron_daemon.*{worker_name}" 2>/dev/null || true)
-if [ -n "$PIDS" ]; then
-    echo "  杀死残留进程: $PIDS"
-    kill $PIDS 2>/dev/null || true
+#    不用 `pgrep -f "cron_daemon.*James"`：命令行里带这串字样的任何进程（例如 cd 到本目录
+#    的 shell、编辑器、本脚本自己的包装层）都会被匹配到，实测会把自己杀掉。
+#    改为只认「进程名 cron_daemon 且工作目录就在本目录下」的进程。
+TARGETS=""
+add_target() {{
+    p="$1"
+    [ -n "$p" ] || return 0
+    [ -r "/proc/$p/exe" ] || return 0
+    exe_name=$(basename "$(readlink -f "/proc/$p/exe" 2>/dev/null || true)")
+    exe_cwd=$(readlink -f "/proc/$p/cwd" 2>/dev/null || true)
+    if [ "$exe_name" = "cron_daemon" ] && [ "$exe_cwd" = "$(readlink -f "$DAEMON_DIR")" ]; then
+        TARGETS="$TARGETS $p"
+    fi
+}}
+
+# 先信 status.json 里记的 pid，再扫同名的 cron_daemon 进程
+if [ -f "$DAEMON_DIR/.cron_daemon.status.json" ]; then
+    add_target "$(python3 -c "import json;print(json.load(open('$DAEMON_DIR/.cron_daemon.status.json')).get('pid',''))" 2>/dev/null || true)"
+fi
+for p in $(pgrep -x cron_daemon 2>/dev/null || true); do
+    add_target "$p"
+done
+
+if [ -n "$TARGETS" ]; then
+    echo "  杀死残留进程: $TARGETS"
+    kill $TARGETS 2>/dev/null || true
     sleep 1
-    # 再次检查并强杀
-    PIDS=$(pgrep -f "cron_daemon.*{worker_name}" 2>/dev/null || true)
-    if [ -n "$PIDS" ]; then
-        kill -9 $PIDS 2>/dev/null || true
-        echo "  强杀: $PIDS"
+    STILL=""
+    for p in $TARGETS; do
+        if [ -r "/proc/$p/exe" ]; then
+            STILL="$STILL $p"
+        fi
+    done
+    if [ -n "$STILL" ]; then
+        kill -9 $STILL 2>/dev/null || true
+        echo "  强杀: $STILL"
     fi
 else
     echo "  无残留进程"
@@ -214,22 +240,24 @@ echo "  标记文件已清理"
 
 # 3. 清理 sessions.json 中 {worker_name} 前缀的残留
 if [ -f "{sessions_json}" ]; then
-    TMP=\$(mktemp)
-    python3 -c "
+    python3 - "{sessions_json}" "{agent_id}" "{worker_name}" <<'PY'
 import json
-with open('{sessions_json}') as f:
+import sys
+
+path, agent_id, worker_name = sys.argv[1], sys.argv[2], sys.argv[3]
+prefix = "agent:" + agent_id + ":explicit:" + worker_name + "-"
+with open(path) as f:
     data = json.load(f)
-keys = [k for k in data if k.startswith('agent:{agent_id}:explicit:{worker_name}-')]
+keys = [k for k in data if k.startswith(prefix)]
 for k in keys:
     del data[k]
-with open('{sessions_json}', 'w') as f:
+with open(path, "w") as f:
     json.dump(data, f, indent=2, ensure_ascii=False)
 if keys:
-    print(f'清理了 {{len(keys)}} 个 {worker_name} session 残留')
+    print("  清理了 " + str(len(keys)) + " 个 " + worker_name + " session 残留")
 else:
-    print('无 {worker_name} session 残留')
-" 2>&1 || echo "  sessions.json 清理失败（可能格式不支持）"
-    rm -f "$TMP"
+    print("  无 " + worker_name + " session 残留")
+PY
 else
     echo "  sessions.json 不存在，跳过"
 fi
