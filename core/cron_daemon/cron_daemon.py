@@ -18,7 +18,7 @@ cron_daemon — OpenClaw cron 替代品
 所有路径/参数由 sh wrapper（run_cron_daemon.sh）自动填充。
 
 特性:
-  - 可选前置检查 worker 状态：非 ACTIVE 时自动跳过本轮，不浪费 token
+  - 可选前置检查 worker 状态：IDLE 跳过本轮；BUSY 视为上一轮异常退出，置回 ACTIVE 后继续
   - 单例锁（fcntl.flock）：同一工作区只能运行一个实例
   - 状态文件 .cron_daemon.status.json 供外部只读监控
   - session 前缀 {worker_name}-cron-xxx，启动时扫清同前缀残留
@@ -413,6 +413,24 @@ def main(argv: list[str] | None = None) -> None:
         )
 
 
+def _set_board_status_active(status_cmd: Path) -> bool:
+    """把留言板状态置回 ACTIVE，成功返回 True。
+
+    调与 bb-get-status 同目录的 bb-set-active 包装（状态文件路径写在包装里），
+    不在这里重复解析 status.json 的位置。
+    """
+    setter = status_cmd.resolve().parent / "bb-set-active"
+    try:
+        r = subprocess.run([str(setter)], capture_output=True, text=True, timeout=10)
+    except Exception as e:
+        print(f"[WARN] 置回 ACTIVE 失败: {e}", file=sys.stderr)
+        return False
+    if r.returncode != 0:
+        print(f"[WARN] 置回 ACTIVE 失败: {r.stderr.strip()}", file=sys.stderr)
+        return False
+    return True
+
+
 def _loop_body(
     args, status_cmd, status_path, stop_path,
     interval_seconds,
@@ -421,7 +439,7 @@ def _loop_body(
 ) -> int:
     """执行一轮 cron。返回 next_round_num。
 
-    简化逻辑：初始检查发现是 IDLE 时直接跳过本轮，不增加轮次、不输出。
+    前置检查：IDLE（或未知值）跳过本轮；BUSY 视为上一轮异常退出，置回 ACTIVE 后继续。
     """
     session_id = f"{args.worker_name}-cron-{int(time.time())}-{os.getpid()}"
     trigger_time = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -437,8 +455,18 @@ def _loop_body(
                 capture_output=True, text=True, timeout=10,
             )
             bb_status = r.stdout.strip()
-            if bb_status != "ACTIVE":
-                # IDLE/BUSY 直接跳过，不增加轮次、不输出
+            if bb_status == "BUSY":
+                # BUSY 是 worker 自己每轮第 0 步写的「流程中」标记，正常轮次结束必然改成
+                # IDLE/ACTIVE。daemon 是唯一驱动者、轮次串行，预检时不可能有自己的轮次在跑，
+                # 所以读到 BUSY ⇒ 上一轮异常退出（模型链路断开、超时被杀等）。
+                # 必须置回 ACTIVE 并继续，否则 BUSY 会让后面每一轮都跳过 —— 永久死锁。
+                print(f"[{trigger_time}] 检测到 BUSY（上一轮异常退出），置回 ACTIVE 后继续")
+                if not _set_board_status_active(status_cmd):
+                    _write_status(status_path, "STANDBY", round_num, "SKIP")
+                    _interruptible_sleep(interval_seconds, status_path, stop_path)
+                    return round_num
+            elif bb_status != "ACTIVE":
+                # IDLE → 跳过本轮，不增加轮次
                 _write_status(status_path, "STANDBY", round_num, "SKIP")
                 _interruptible_sleep(interval_seconds, status_path, stop_path)
                 return round_num  # 跳过本轮，轮次不变
