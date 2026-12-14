@@ -1,0 +1,16 @@
+# bulletin-worker 构建依赖（setup.sh 在打包前检查是否齐全）
+#
+# 为什么必须显式列出：PyInstaller **只打包构建环境里已安装的模块**。
+# 缺包时它不报错（退出码 0，只把缺的模块写进 build/<name>/warn-<name>.txt），
+# 结果是产出一个启动即 ModuleNotFoundError 的 ELF。
+#
+# 安装: pip install -r requirements.txt
+# 实测环境: Python 3.12 / PyInstaller 6.22.2 / textual 8.2.8 / rich 15.0.0
+
+pyinstaller==6.22.2
+textual==8.2.8
+rich==15.0.0
+
+# 可选：飞书 WS 接收器。不装也能打包，但 feishu_ui 会在启动时静默降级（只轮询、不收 WS 消息）。
+# 走飞书链路时再加：lark-oapi
+# lark-oapi
