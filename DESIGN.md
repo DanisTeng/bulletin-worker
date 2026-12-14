@@ -52,6 +52,12 @@ IDLE ──[上级 bb-set-active]──→ ACTIVE
                        (无事/阻塞) (超时)  (还有工作)
 ```
 
+> **BUSY 残留自动恢复**：BUSY 是 worker 自己写的「流程中」标记，正常轮次结束必然落回
+> IDLE / ACTIVE。若 cron_daemon 的前置检查读到 BUSY，说明上一轮异常退出（模型链路断开、
+> 超时被杀、进程被杀），daemon 会把它置回 ACTIVE 并照常执行本轮。
+> 否则 BUSY 会让之后每一轮都跳过 —— **永久死锁**。
+> （2026-12-14 实测发生过：deepseek 三级 fallback 全部 connection error，BUSY 卡了 25 分钟。）
+
 ## 留言板结构
 
 ```
