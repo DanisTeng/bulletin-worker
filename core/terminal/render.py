@@ -9,6 +9,7 @@ core/terminal/render.py — 渲染 terminal TUI 到工作区
 用户直接在该目录下执行 ./run_terminal.sh 启动 TUI。
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -20,6 +21,15 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 CONFIG_PATH = os.path.join(ROOT_DIR, "config.json")
 BUILD_DIR = os.path.join(ROOT_DIR, "tmp", "pyi-build-terminal")
+
+# terminal.py 在模块级 import 这些模块。PyInstaller 只打包「构建环境里已安装」的模块：
+# 缺包时它只把缺的模块写进 build/<name>/warn-<name>.txt，退出码仍然是 0，
+# 于是产出一个启动即 ModuleNotFoundError 的 ELF（用户只看到 "PYI-xxxx: ERROR"）。
+# 因此构建前显式检查依赖，构建后用 --help 做冒烟验证。
+REQUIRED_MODULES = ["textual", "rich", "core.terminal.realtime_board"]
+
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
 
 
 # ── 加载 ────────────────────────────────────────────────────────
@@ -53,12 +63,57 @@ def _make_executable(path: str):
     os.chmod(path, st.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def _module_available(name: str) -> bool:
+    """判断模块是否能被构建用的解释器导入（不看能否成功导入它的子属性）。"""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _check_required_modules():
+    """构建前检查 REQUIRED_MODULES，缺任何一个就中止。
+
+    必须在 pyinstaller 之前执行：这是唯一能在“打包看似成功”时就拦住问题的时机。
+    """
+    missing = [name for name in REQUIRED_MODULES if not _module_available(name)]
+    if missing:
+        print(f"❌ 构建环境缺少模块: {', '.join(missing)}", file=sys.stderr)
+        print("   pyinstaller 缺模块时不会报错，只会打出缺依赖的 ELF。", file=sys.stderr)
+        print("   先安装依赖: pip install -r requirements.txt", file=sys.stderr)
+        sys.exit(1)
+
+
+def _smoke_test(elf_path: str):
+    """用 --help 验证产物能启动。
+
+    terminal.py 的第三方 import 全在模块级，模块级 import 失败才会非 0 退出；
+    --help 只走 argparse 就结束，不会进入 TUI，因此可以无人值守跑。
+    """
+    try:
+        result = subprocess.run(
+            [elf_path, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"❌ 冒烟测试超时: {elf_path}", file=sys.stderr)
+        sys.exit(1)
+    if result.returncode != 0:
+        print(f"❌ 打包产物无法启动（exit {result.returncode}）: {elf_path}", file=sys.stderr)
+        print(result.stderr.strip(), file=sys.stderr)
+        sys.exit(1)
+
+
 def build_onefile(py_path: str, work_dir: str) -> str:
     """用 pyinstaller --onefile 打包单个 .py 脚本。返回输出的 ELF 路径。
 
     terminal.py 依赖同目录下的 realtime_board.py，通过 --hidden-import
     确保 PyInstaller 在打包时追踪到该模块。
     """
+    _check_required_modules()
+
     result = subprocess.run(
         [
             sys.executable,
@@ -146,6 +201,7 @@ def deploy_terminal(config: dict) -> str:
     print("🔨 pyinstaller 打包 terminal...")
     sys.stdout.flush()
     elf_path = build_onefile(src_py, BUILD_DIR)
+    _smoke_test(elf_path)
     size = os.path.getsize(elf_path)
     size_str = f"{size / 1024 / 1024:.1f}MB" if size > 1024 * 1024 else f"{size / 1024:.0f}KB"
     print(f"   ✅ {size_str}")

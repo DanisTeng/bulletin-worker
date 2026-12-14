@@ -4,13 +4,31 @@
 # 效果:  清空 $worker_workspace 和 $board_path → 全新部署
 #        工具 / SKILL.md / PROMPT.md 全部就位
 #
-# 依赖:  python3, pyinstaller
+# 依赖:  python3, pyinstaller（完整列表见 requirements.txt）
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CORE_DIR="$SCRIPT_DIR/core"
 OUTPUT_DIR="$SCRIPT_DIR/output"
+
+# ── 依赖检查（必须在清空工作区之前）────────────────────────
+# 第 0 步会清空工作区；若拖到第 7 步才发现缺包，用户只会剩一个被清空的工作区。
+echo "🔍 依赖检查..."
+python3 - <<'PY'
+import importlib.util
+import sys
+
+REQUIRED = ["PyInstaller", "textual", "rich"]
+missing = [m for m in REQUIRED if importlib.util.find_spec(m) is None]
+if missing:
+    print(f"❌ 缺少构建依赖: {', '.join(missing)}", file=sys.stderr)
+    print("   安装: pip install -r requirements.txt", file=sys.stderr)
+    print("   （pip 提示 externally-managed-environment 时加 --break-system-packages）", file=sys.stderr)
+    sys.exit(1)
+print("   ✅ PyInstaller / textual / rich")
+PY
+echo ""
 
 if [ ! -f "$SCRIPT_DIR/config.json" ]; then
   echo "❌ 未找到 config.json，请先编辑配置"
@@ -51,7 +69,7 @@ if echo "$BOARD_PATH" | grep -qF "$WORKER_WS"; then
 fi
 
 # ── 清空并重建目录 ─────────────────────────────────────────
-echo "🧹 [0/7] 清空工作区 & 留言板..."
+echo "🧹 [0/8] 清空工作区 & 留言板..."
 # 清空工作区内容（保留目录 inode，避免已 cd 进来的 shell 窗口悬空）
 rm -rf "$WORKER_WS"/*
 rm -rf "$BOARD_PATH"

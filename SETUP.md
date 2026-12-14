@@ -3,7 +3,10 @@
 ## 前置条件
 
 - Python 3.8+
-- PyInstaller（`pip install pyinstaller`）
+- 依赖包：`pip install -r requirements.txt`（PyInstaller / textual / rich）
+  - PyInstaller 只打包**构建环境里已安装**的模块，缺包时它不报错，只会产出一个启动即
+    `ModuleNotFoundError` 的 ELF。所以 `setup.sh` 开始前会先检查这三个包。
+  - 若 pip 报 `externally-managed-environment`，加 `--break-system-packages`。
 - OpenClaw（cron 功能）
 
 ## 安装步骤
